@@ -30,6 +30,12 @@ serialportjack = true;
 opening_help=false;	// make a gap to ease opening of the cover, f.ex.
 		// with a coin - girls are afraid of their finger nails ;-)
 
+// Optional hole in the lid to press the Pico BOOTSEL button with a thin
+// non-metal rod. The lid must be fitted with the hole at the USB end.
+bootselhole = false;
+// BOOTSEL hole diameter
+bootsel_d = 4.0;
+
 // Display PCB render inside box?
 showpcb = true;
 pcbfn = "pcb3d.stl";
@@ -90,6 +96,10 @@ letterDepth = .7; // Depth of letter cuts
 // audio jacks
 audiojack1_offset = 15.7;
 audiojack2_offset = 29.2;
+
+// BOOTSEL button center, from the pcb3d_socknheader.stl model
+bootsel_offset = 13.0;  // from the inside of the USB wall
+bootsel_x = -2.27;      // from the case center line, looking down into the box
 
 //Mounting holes
 woodscrewHeadRad = 4.6228;  //Number 8 wood screw head radius
@@ -195,6 +205,12 @@ module cover(){
 	translate([w/2+r-0.2,l/2-1,2])rotate([90,0,0])cylinder(d=1.2,h=l-2,$fn=12);
 	translate([-w/2-r+0.2,l/2-1,2])rotate([90,0,0])cylinder(d=1.2,h=l-2,$fn=12);
 
+}
+
+// The cover is modeled upside down (lip up), so x is mirrored here
+module bootsel_hole() {
+    translate([-bootsel_x, int_l/2 - bootsel_offset, -th-1])
+        cylinder(h=th+2, d=bootsel_d, $fn=64);
 }
 
 module pcb_foot() {
@@ -323,5 +339,8 @@ if(build_box) {
 if(build_cover) {
 // cover
 translate([0,li+3+2*th,0])
-	cover();
+	difference(){
+		cover();
+		if(bootselhole) bootsel_hole();
+	}
 }
