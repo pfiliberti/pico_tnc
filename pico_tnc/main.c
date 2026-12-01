@@ -54,7 +54,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 // greeting message
 static const uint8_t greeting[] =
-    "\r\nPico TNCEMU Emulated Z80 TNC Ver 0.84\r\n";
+    "\r\nPico TNCEMU Emulated Z80 TNC Ver 0.85\r\n";
 
 // Watchdog Timer Reset Message
 static const uint8_t wdtfailmsg[] =
@@ -235,6 +235,11 @@ int main()
         // process uart I/O
         serial_input();
         serial_output();
+
+	// Clear any USB stuck queues
+	uint32_t ints = save_and_disable_interrupts();
+	usb_output();
+	restore_interrupts(ints);
 
         // calibrate off
 //        calibrate();
