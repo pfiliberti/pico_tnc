@@ -54,7 +54,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 // greeting message
 static const uint8_t greeting[] =
-    "\r\nPocket Pico (HF) Emulated Z80 TNC Ver 0.84(HF)\r\n";
+    "\r\nPocket Pico (HF) Emulated Z80 TNC Ver 0.85(HF)\r\n";
 
 // Watchdog Timer Reset Message
 static const uint8_t wdtfailmsg[] =
@@ -265,8 +265,15 @@ int main()
         // process uart I/O
         {
             HF_T_START;
+
             serial_input();
             serial_output();
+
+            // Clear any USB stuck queues
+            uint32_t ints = save_and_disable_interrupts();
+            usb_output();
+            restore_interrupts(ints);
+
             HF_T_END(4);
         }
 
