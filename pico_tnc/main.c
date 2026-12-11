@@ -44,7 +44,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "send.h"
 #include "ax25.h"
 
-//#include "usb_input.h"
+#include "usb_input.h"
 #include "usb_output.h"
 #include "serial.h"
 #include "tty.h"
@@ -54,7 +54,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 // greeting message
 static const uint8_t greeting[] =
-    "\r\nPico TNCEMU Emulated Z80 TNC Ver 0.85\r\n";
+    "\r\nPico TNCEMU Emulated Z80 TNC Ver 0.86\r\n";
 
 // Watchdog Timer Reset Message
 static const uint8_t wdtfailmsg[] =
@@ -239,6 +239,7 @@ int main()
 	// Clear any USB stuck queues
 	uint32_t ints = save_and_disable_interrupts();
 	usb_output();
+	usb_input_poll(); // same interrupts-off block: the USB IRQ calls it too
 	restore_interrupts(ints);
 
         // calibrate off
