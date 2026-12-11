@@ -38,6 +38,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "ax25.h"
 #include "flash.h"
 #include "tty.h"
+#include "serial.h"
 #include "send.h"
 #include "kiss.h"
 #include "receive.h" // added by Codex
@@ -117,6 +118,41 @@ unsigned char   Ram[1 << 15];
 IC_SIO	sioa;
 IC_SIO	siob;
 Z80_STATE       state;
+
+/* Console key interrupt-under-service (N7WDZ test 12/2026).
+   A real Z80 SIO raises no new interrupt from the same channel until the
+   ROM's handler has finished (RETI and daisy chain). The ROM console key
+   handler (0x535B) does EI first and then loops while keys are waiting,
+   so without this check the emulator could start a second key interrupt
+   inside the first one. The outer handler kept its key on the stack and
+   stored it later: pasted text came out with keys late, in reverse order,
+   and with 0xFF bytes. The handler is finished once SP climbs back above
+   the return address pushed when the interrupt was taken. */
+static bool con_ius = false;
+static uint16_t con_ius_sp;
+static uint32_t con_ius_start;
+
+/* Console key pacing (test 12/2026). A real TNC serial port cannot
++   deliver keys faster than its baud rate, but the emulator handed a
++   pasted block to the ROM back to back and the ROM dropped some.
++   After the Z80 reads a key, report no new key for CON_PACE_US. */
+#ifndef CON_PACE_US
+#define CON_PACE_US 1000u
+#endif
+static uint32_t con_last_read_us;
+
+static bool consoleIntReady(void)
+{
+  if (con_ius) /* if console int under service */
+  {
+    if (state.registers.word[Z80_SP] > con_ius_sp || /* compare z80 stack pntr */
+        time_us_32() - con_ius_start > 1000000u) /* safety: 1 s with no key read */
+      con_ius = false;
+    else
+      return false; /* still handling the last key interrupt */
+  }
+  return consolePeek();
+}
 
 void tnc_init(void)
 {
@@ -485,7 +521,7 @@ void tnc_emulate(void)
 
     // If flop slot or if we don't need to work flip slot then process flop
     // timeslot functions.
-    if(flop || (oldptt != 2 && !consolePeek() && (RxCharIn_Idx || ax25rdy)))
+    if(flop || (oldptt != 2 && !consoleIntReady() && (RxCharIn_Idx || ax25rdy)))
     {
 
       if(RxCharIn_Idx || ax25rdy)
@@ -640,7 +676,7 @@ void tnc_emulate(void)
     }
     else /* flip */
     {
-      if( consolePeek() )
+      if( consoleIntReady() )
       {
 // This breaks inital autobaud!   if(state.iff1 && (siob.registers[1] & 0x18) )
 //      {
@@ -657,9 +693,19 @@ void tnc_emulate(void)
           if ((++codex_wait_loops & 0x03) == 0)
           {
             receive();
-          }          
+          }
         }
-        cycles += Z80Interrupt (&state, siob.registers[2] | 4);
+        if( consolePeek() ) /* key may be gone after the wait above */
+        {
+          int c = Z80Interrupt (&state, siob.registers[2] | 4);
+          if (c)
+          {
+            con_ius = true; /* flag console int under service */
+            con_ius_sp = state.registers.word[Z80_SP];
+            con_ius_start = time_us_32();
+          }
+          cycles += c;
+        }
         total += cycles;
         timer_int += cycles;
         sio_int += cycles;
@@ -863,6 +909,8 @@ int IO_in (int port)
 
     case 0x1A: // SIOB Data
       x = consoleInput();
+      con_ius_start = time_us_32(); /* key handler interrupt code still alive */
+      con_last_read_us = con_ius_start; /* pacing starts here */
 
 //#ifdef TNCEMUDEBUG
 #ifdef CODEX_RX_DIAGNOSTICS
@@ -1288,6 +1336,9 @@ bool consolePeek(void)
   // If tnc is not ready to accept more characters return false 
   if((siob.registers[5] & 0x02) == 0) return false;
 
+  /* pace keys to the TNC (see CON_PACE_US) */
+  if(time_us_32() - con_last_read_us < CON_PACE_US) return false;
+
   if(tty[0].con_mode)
   {
     if( tty_peek(&tty[0])) retval = true;
@@ -1437,4 +1488,5 @@ void Con_Serial_ParmChange(void)
   }
   uint result_baud = uart_init(uart0, baud_rate);
   uart_set_format(uart0, data_bits, stop_bits, parity);
+  serial_rx_irq_enable(); /* uart_init reset the UART interrupts */
 }
