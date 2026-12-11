@@ -27,6 +27,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #pragma once
 #include <stdio.h>
+#include "tty.h"
 
 extern uint8_t usb_echo;
 void usb_input(void);
+void usb_input_poll(void);

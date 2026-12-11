@@ -30,18 +30,27 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "pico/stdlib.h"
 #include "class/cdc/cdc_device.h"
 #include "pico/sync.h"
-
-#include "usb_output.h"
+#include "usb_input.h"
 #include "tty.h"
 
 // usb cdc callback function
 void tud_cdc_rx_cb(uint8_t itf)
 {
-    int len = tud_cdc_available();
+/*    int len = tud_cdc_available();
 
     for (int i = 0; i < len; i++) {
         int ch = tud_cdc_read_char();
 
         tty_input(&tty[TTY_USB], ch);
-    }
+    }*/
+    usb_input_poll();
+}
+
+// this is called from above tud_cdc_rx_cb() and from the main loop
+// because the callback only fires when new data arrives, so leftover data needs a poll
+void usb_input_poll(void) 
+{
+    tty_t *t = &tty[TTY_USB];
+    while (tty_space(t) > 0 && tud_cdc_available())
+    tty_input(t, tud_cdc_read_char());
 }
