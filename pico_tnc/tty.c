@@ -44,9 +44,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // tty info
 tty_t tty[TTY_N];
 
-//static uint8_t cmd_buf[CMD_LEN + 1];
-//static int cmd_idx = 0;
-
 static const enum TTY_MODE tty_mode[] = {
     TTY_TERMINAL,
     TTY_TERMINAL,
@@ -110,19 +107,29 @@ static const char *calibrate_str[CAL_DATA_MAX] = {
     "send 0x55  (1200/2200Hz)\r\n",
 };
 
+void tty_input(tty_t *t, int ch)
+{
+    int next = (t->inp_head + 1) & INP_MASK;
+    if (next == t->inp_tail) return; // full: drop newest
+    t->input_buf[t->inp_head] = ch;
+    t->inp_head = next; // publish after the byte is stored
+}
+
+/* See above replacement 
 void tty_input(tty_t *ttyp, int ch)
 {
     ttyp->input_buf[ttyp->inp_head++] = ch;
     ttyp->inp_head &= 0xFF;
-}
+}*/
 
 bool tty_getch(tty_t *ttyp, int *ch)
 {
     if(ttyp->inp_head == ttyp->inp_tail)
         return(false);
 
-    *ch = ttyp->input_buf[ttyp->inp_tail++];
-    ttyp->inp_tail &= 0xFF;
+    int tail = ttyp->inp_tail;
+    *ch = ttyp->input_buf[tail];
+    ttyp->inp_tail = (tail + 1) & INP_MASK;  /* one store: the UART IRQ reads it */
     return(true);
 }
 

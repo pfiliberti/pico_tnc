@@ -29,6 +29,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 void serial_init(void);
 void serial_input(void);
+void serial_rx_irq_enable(void);
 void serial_write(uint8_t const *data, int len);
 void serial_write_char(uint8_t ch);
 void serial_output(void);
