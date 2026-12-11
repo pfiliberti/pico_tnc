@@ -84,7 +84,8 @@
 
 #define KISS_PACKET_LEN 1024                // kiss packet length
 #define TTY_N 3                             // number of serial
-#define CMD_BUF_LEN 255
+#define INPUT_BUF_LEN 4096                  // This will absorb large pastes on serial interface
+#define INP_MASK (INPUT_BUF_LEN - 1)        // Mask to wrap buffer index
 
 /* Additional Z80_STATE status flag to request emulation termination. */
 #define FLAG_STOP_EMULATION     (1 << 31)
@@ -341,9 +342,9 @@ typedef struct TTY {
     uint32_t kiss_timeout; // kiss timer
     bool con_mode; // console attached to tnc
 
-    uint8_t input_buf[CMD_BUF_LEN + 1];
-    int inp_head;
-    int inp_tail;
+    uint8_t input_buf[INPUT_BUF_LEN];
+    volatile int inp_head;  /* written by the UART IRQ */
+    volatile int inp_tail;
 
     uint8_t num;        // index of tty[]
 
