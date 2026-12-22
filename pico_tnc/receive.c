@@ -32,7 +32,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "hardware/dma.h"
 #include "hardware/pwm.h"
 #include "hardware/irq.h"
-#include "pico/sem.h"
 #include "hardware/watchdog.h"
 
 // For resistor DAC output:
@@ -62,7 +61,16 @@ static uint16_t buf[BUF_NUM][BUF_LEN];
 // DMA channel for ADC
 static int dma_chan;
 
-static semaphore_t sem;
+/* Number of ADC buffers the DMA has filled. Buffer n is stored in
+   buf[n % BUF_NUM]. This used to be a semaphore limited to BUF_NUM, with
+   separate buffer indexes here and in receive(). A flash save keeps the main
+   loop away for over a second, the semaphore overflowed, and receive() was
+   left some buffers behind for good. The lag added up with every save until
+   receive() read buffers while the DMA was writing them. */
+static volatile uint32_t adc_filled;
+
+/* If receive() is further behind than this it skips to the newest buffer. */
+#define RX_MAX_BEHIND (BUF_NUM - 2)
 
 #if CODEX_RX_DIAGNOSTICS
     extern struct {
@@ -84,30 +92,13 @@ static semaphore_t sem;
 #endif
 
 static void dma_handler(void) {
-    static int buf_next = 1;
-#if 0
-    if (sem_available(&sem) == BUF_NUM) {
-        printf("ADC: DMA buffer overrun\n");
-        assert(false);
-    }
-#endif
+    uint32_t next = adc_filled + 1;
 
     // set buffer address
-    dma_channel_set_write_addr(dma_chan, buf[buf_next], true); // trigger DMA
+    dma_channel_set_write_addr(dma_chan, buf[next % BUF_NUM], true); // trigger DMA
 
-#if CODEX_RX_DIAGNOSTICS
-// Added by Codex
-    if (sem_available(&sem) >= BUF_NUM - 1) {
-        codex_diag.adc_dma_overruns++;
-    }
-#endif
-
-    // release semaphore
-    sem_release(&sem);
-
-    // advance ADC buffer
-    ++buf_next;
-    buf_next &= BUF_NUM - 1;
+    // the previous buffer is complete
+    adc_filled = next;
 
     // clear the interrupt request, ADC DMA using irq1
     dma_hw->ints1 = dma_hw->ints1;
@@ -219,9 +210,6 @@ void receive_init(void)
     irq_set_priority(DMA_IRQ_1, 0x40); // high priority
     irq_set_enabled(DMA_IRQ_1, true);
 
-    // initialize semaphore
-    sem_init(&sem, 0, BUF_NUM);
-
     //tnc_init();
     //bell202_init();
 
@@ -234,20 +222,38 @@ void receive_init(void)
 
 void receive(void)
 {
-    static int buf_next = 0;
+    static uint32_t adc_read = 0;   // buffers processed so far
+    uint32_t behind;
     static uint8_t port = 0;
     bool did_work = false; // Added by Codex
 
 #if CODEX_RX_DIAGNOSTICS
     unsigned int drained = 0;
-    int backlog = sem_available(&sem);
+    int backlog = adc_filled - adc_read;
     if ((unsigned int)backlog > codex_diag.receive_backlog_max)
         codex_diag.receive_backlog_max = backlog;
 #endif
 
     // Added by Codex   
     // Drain all pending ADC/DMA buffers so RX can catch back up after long emulator passes.
-    while (sem_acquire_timeout_ms(&sem, 0)) {
+    while ((behind = adc_filled - adc_read) != 0) {
+
+        if (behind > RX_MAX_BEHIND) {
+            // Too late for the old buffers: go to the newest complete one,
+            // keep the 10 ms clock right and restart the packet decoders.
+            __tnc_time += behind - 1;
+            adc_read += behind - 1;
+            port = 0;
+            for (int i = 0; i < PORT_N; i++) {
+                decode_reset(&tnc[i]);
+                tnc[i].cdt = false;
+                tnc[i].cdt_lvl = 0;
+                gpio_put(tnc[i].cdt_pin, 0);
+            }
+#if CODEX_RX_DIAGNOSTICS
+            codex_diag.adc_dma_overruns++;
+#endif
+        }
 
         did_work = true; // Added by Codex
 
@@ -259,7 +265,7 @@ void receive(void)
 
         // process adc data
         for (int i = 0; i < BUF_LEN; i++) {
-            int val = buf[buf_next][i];
+            int val = buf[adc_read % BUF_NUM][i];
             tnc_t *tp = &tnc[port];
 
             if (++port >= PORT_N) port = 0; // ADC ch round robin
@@ -295,8 +301,7 @@ void receive(void)
         }
 
         // advance next buffer
-        ++buf_next;
-        buf_next &= BUF_NUM - 1;
+        ++adc_read;
 
 #if CODEX_RX_DIAGNOSTICS
         // Added by Codex
