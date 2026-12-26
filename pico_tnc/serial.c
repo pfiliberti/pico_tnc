@@ -29,9 +29,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "pico/stdlib.h"
 #include "hardware/uart.h"
 #include "pico/util/queue.h"
+#include "hardware/irq.h"
 
 #include "tnc.h"
 #include "tty.h"
+#include "serial.h"
 
 #define UART_BAUDRATE 115200
 #define UART_QUEUE_LEN 1024
@@ -55,6 +57,7 @@ void serial_init(void)
 
     gpio_set_function(0, GPIO_FUNC_UART);
     gpio_set_function(1, GPIO_FUNC_UART);
+    serial_rx_irq_enable();
 
 #ifdef GPS_ENABLE
     // GPS
@@ -94,6 +97,30 @@ void serial_output(void)
     }
 }
 
+/* TTL console input by interrupt. The UART0 hardware FIFO holds only
+   32 characters (2.8 ms at 115200), and the main loop sometimes went
+   3.4 ms (or sat in __wfi) without polling it, so pasted text overran
+   the FIFO and characters were lost. The RX interrupt moves each
+   character into the 4096-byte tty input ring as it arrives. */
+static bool ttl_irq_installed;
+
+static void uart0_rx_irq(void)
+{
+    while (uart_is_readable(uart0))
+        tty_input(&tty[TTY_UART0], uart_get_hw(uart0)->dr & 0xff);
+}
+
+/* call after every uart_init(uart0, ...): uart_init resets the UART */
+void serial_rx_irq_enable(void)
+{
+    if (!ttl_irq_installed) {
+        irq_set_exclusive_handler(UART0_IRQ, uart0_rx_irq);
+        ttl_irq_installed = true;
+    }
+    irq_set_enabled(UART0_IRQ, true);
+    uart_set_irq_enables(uart0, true, false);   /* RX + RX timeout */
+}
+
 void serial_input(void)
 {
 #ifdef GPS_ENABLE
@@ -103,11 +130,7 @@ void serial_input(void)
     }
 #endif
 
-    while (uart_is_readable(uart0)) {
-
-        int ch = uart_getc(uart0);
-        tty_input(&tty[TTY_UART0], ch);
-    }
+    /* UART0 input now arrives by interrupt (uart0_rx_irq) */
 #if 0
     switch (ch) {
         case 0x08:

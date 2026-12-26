@@ -36,3 +36,8 @@ void tty_write_char(tty_t *ttyp, uint8_t ch);
 void tty_write_str(tty_t *ttyp, uint8_t const *str);
 bool tty_getch(tty_t *ttyp, int *ch);
 bool tty_peek(tty_t *ttyp);
+
+static inline int tty_space(tty_t *ttyp)
+{
+    return (ttyp->inp_tail - ttyp->inp_head -1) & INP_MASK;
+}
