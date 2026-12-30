@@ -22,6 +22,7 @@
 #define HF_HYST_SHIFT 5         // hysteresis = 1/32 of total tone energy
 #define HF_DATA_LEN 1024        // longest frame
 #define HF_MIN_LEN 17           // 2 addresses + control + FCS
+#define HF_CDT_HOLD_MS 60       // carrier detect stays on this long after the last lock
 #define HF_DUP_TICKS 300        // drop copies of a frame seen within 3 s (10 ms ticks)
 
 typedef struct HF_DEC {
@@ -51,6 +52,8 @@ typedef struct HF_DEMOD {
     hf_dec_t dec[HF_DEC_N];
     int idx;                        // position in the correlation window
     uint32_t pll_step;
+    int cdt_hold;                   // samples left before carrier detect drops
+    int cdt_hold_len;
 
     // duplicate filter
     uint16_t last_fcs;
@@ -68,7 +71,8 @@ typedef struct HF_DEMOD {
 void hf_demod_init(hf_demod_t *h, int sampling_rate, int samples_per_bit);
 
 // one band-pass filtered sample; now = time in 10 ms ticks (for the duplicate filter)
-// returns true while any decoder is locked inside a frame (data carrier detect)
+// returns true while any decoder is locked inside a frame, and for HF_CDT_HOLD_MS
+// after that (data carrier detect)
 bool hf_demod_sample(hf_demod_t *h, int val, uint32_t now);
 
 // drop any frame in progress (no signal, or transmitting)

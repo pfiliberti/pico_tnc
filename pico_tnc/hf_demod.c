@@ -55,6 +55,7 @@ static uint32_t hz_step(int hz, int sampling_rate)
 void hf_demod_init(hf_demod_t *h, int sampling_rate, int samples_per_bit)
 {
     memset(h, 0, sizeof(*h));
+    h->cdt_hold_len = sampling_rate * HF_CDT_HOLD_MS / 1000;
     h->pll_step = (uint32_t)(((1ULL << 32) + samples_per_bit / 2) / samples_per_bit);
     for (int i = 0; i < HF_DEC_N; i++) {
         int offset = (i - HF_DEC_N / 2) * HF_DEC_SPACING_HZ;
@@ -66,6 +67,7 @@ void hf_demod_init(hf_demod_t *h, int sampling_rate, int samples_per_bit)
 void hf_demod_abort(hf_demod_t *h)
 {
     for (int i = 0; i < HF_DEC_N; i++) h->dec[i].state = HF_FLAG;
+    h->cdt_hold = 0;
 }
 
 __attribute__((weak)) void hf_frame_event(bool start, bool good, int len)
@@ -207,5 +209,11 @@ bool hf_demod_sample(hf_demod_t *h, int val, uint32_t now)
     if (++idx >= HF_CORR_N) idx = 0;
     h->idx = idx;
 
-    return locked;
+    // Every flag ends the frame for one bit, so the lock blinks off on each flag
+    // of a station that keeps its carrier up between packets. Hold carrier detect
+    // over that, or send() takes the channel for clear and transmits on top of it.
+    if (locked) h->cdt_hold = h->cdt_hold_len;
+    else if (h->cdt_hold > 0) h->cdt_hold--;
+
+    return locked || h->cdt_hold > 0;
 }
