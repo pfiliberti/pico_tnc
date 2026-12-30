@@ -354,9 +354,18 @@ int send_queue_free(tnc_t *tp)
     return SEND_QUEUE_LEN - queue_get_level(&tp->send_queue);
 }
 
+/* The emulated TNC keeps its RTS on (oldptt == 2) between packets it means to
+   send back to back. Without this the sound queue could run dry in between, PTT
+   dropped for some 30 ms, and some radios miss such a quick second key-up.
+   Keep sending flags while RTS is on, a few at a time, but not forever. */
+extern unsigned char oldptt;
+#define PTT_HOLD_BLOCKS 8       // keep about 50 ms of flags queued
+#define PTT_HOLD_MAX    100     // 1 s in 10 ms ticks, then let PTT drop
+
 void send(void)
 {
     uint8_t data;
+    static uint32_t hold_time;
 
     tnc_t *tp = &tnc[0];
     while (tp < &tnc[PORT_N]) {
@@ -365,8 +374,12 @@ void send(void)
             case SP_IDLE:
                 //printf("(%d) send: SP_IDEL\n", tnc_time());
                 if (!queue_is_empty(&tp->send_queue)) {
-                    tp->send_state = SP_WAIT_CLR_CH;
+                    // already on the air: no need to wait for a clear channel
+                    tp->send_state = tp->busy ? SP_PTT_ON : SP_WAIT_CLR_CH;
                     continue;
+                }
+                if (tp->port == 0 && tp->busy && oldptt == 2 && (int32_t)(tnc_time() - hold_time) < PTT_HOLD_MAX) {
+                    while (queue_get_level(&tp->dac_queue) < PTT_HOLD_BLOCKS && send_byte(tp, AX25_FLAG, false)) ;
                 }
                 break;
                     
@@ -416,6 +429,8 @@ void send(void)
 
             case SP_DATA_START:
                 if (!queue_try_remove(&tp->send_queue, &data)) {
+                    // last packet done: count from when the audio still queued has gone out
+                    hold_time = tnc_time() + queue_get_level(&tp->dac_queue) * 800 / BAUD;
                     tp->send_state = SP_IDLE;
                     break;
                 }
