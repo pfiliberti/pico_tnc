@@ -47,8 +47,10 @@ uint32_t __tnc_time;
 
 tnc_t tnc[PORT_N];
 
-double  cycles,timer_int,sio_int;
+int  cycles,sio_int;
+#ifdef TNCEMUDEBUG
 double  total;
+#endif
 
 #if CODEX_RX_DIAGNOSTICS
 // Added by Codex
@@ -335,15 +337,51 @@ void tnc_init(void)
     Z80Reset(&state);
 
     /* Init z80 cycle time counters */
-    total = timer_int = sio_int = 0;
+#ifdef TNCEMUDEBUG
+    total = 0;
+#endif
+    sio_int = 0;
 
     parm_check_time = tnc_time();
+}
+
+#define BBS_QUIET_CHECKS    3     /* 1 s checks with no caller before saving */
+#define BBS_SAVE_MAX_CHECKS 300   /* save anyway after about 5 minutes */
+
+/* PBBS mailbox link (stream 10) in TNC Ram, Z80 address minus 0x8000 */
+#define BBS_LINK          0x49C3            /* link control block, Z80 0xC9C3 */
+#define BBS_STATE         (BBS_LINK + 7)    /* 4 = connected, nothing pending */
+#define BBS_ACKED         (BBS_LINK - 0x3F) /* next frame the caller must confirm */
+#define BBS_SENT          (BBS_LINK - 0x3C) /* next frame to send */
+#define BBS_QUEUED        (BBS_LINK + 9)    /* next frame to be queued */
+#define BBS_FLAGS         0x4EFE            /* bit 7 in use, bit 1 goodbye done */
+#define BBS_TIMER         0x3FC6            /* inactivity timer, 10 s ticks */
+
+/* After the B command the ROM sets the mailbox inactivity timer to 1 and
+   disconnects on the next free running tick, up to a whole tick later.
+   Once every frame, the goodbye included, is confirmed there is nothing left to
+   wait for: run the timer out now. Until then keep it from running out, or the
+   DISC can go out on top of the caller's confirmation. If the caller is gone,
+   the link's own retry limit still ends the connection. */
+static void bbs_quick_disconnect(void)
+{
+  if((Ram[BBS_FLAGS] & 0x82) != 0x82 || Ram[BBS_STATE] < 4) return;
+
+  if(Ram[BBS_ACKED] != Ram[BBS_SENT] || Ram[BBS_ACKED] != Ram[BBS_QUEUED])
+  {
+    if(Ram[BBS_TIMER] == 1) Ram[BBS_TIMER] = 2;
+  }
+  else if(Ram[BBS_STATE] == 4 && (Ram[BBS_TIMER] == 1 || Ram[BBS_TIMER] == 2))
+  {
+    Ram[BBS_TIMER] = 0;
+  }
 }
 
 /* Run some cycles of emulated tnc */
 void tnc_emulate(void)
 {
     bool flashUpdate = false;
+    bool msgUpdate = false;
     unsigned int x;
     tnc_t *tp = &tnc[0];
 
@@ -356,8 +394,9 @@ void tnc_emulate(void)
       cycles = Z80Emulate(&state, CYCLES_PER_PASS);
       HF_T_END(5);
     }
+#ifdef TNCEMUDEBUG
     total += cycles;
-    timer_int += cycles;
+#endif
     sio_int += cycles;
 
 #if CODEX_RX_DIAGNOSTICS
@@ -371,9 +410,14 @@ void tnc_emulate(void)
 
   /* Every other run do a timer interrupt, we come into the emulator
   roughly ever 10ms not super acurate but it */
-  if( timer_int >= 150000)
+  static unsigned int tick_time = 0;
+  unsigned int tick_behind = tnc_time() - tick_time;
+  if( tick_behind != 0)
   {
-    timer_int = 0;
+    /* one ROM timer interrupt per real 10 ms; after a long stall do not
+       try to make up more than a few */
+    if(tick_behind > 5) tick_time = tnc_time() - 5;
+    tick_time++;
     cycles = 0;
     // Added by Codex
     unsigned int codex_wait_loops = 0;
@@ -392,8 +436,9 @@ void tnc_emulate(void)
     }
 
     cycles += Z80Interrupt (&state, 0x10 );
+#ifdef TNCEMUDEBUG
     total += cycles;
-    timer_int += cycles;
+#endif
     sio_int += cycles;
 #if CODEX_RX_DIAGNOSTICS
     // Added by Codex
@@ -402,6 +447,8 @@ void tnc_emulate(void)
       codex_diag.emulate_max_cycles = codex_wait_loops;
 #endif
   }
+
+  bbs_quick_disconnect();
 
   /* Every second update our clock from pico rtc */
   if (tnc_time() - parm_check_time >= TIME_1SECOND)
@@ -455,7 +502,7 @@ void tnc_emulate(void)
       {
         newMsg = true;
       }
-      flashUpdate = true;
+      msgUpdate = true;
       PrevbbsMsgNo = GetNextBbsMsgNo();
     }
 
@@ -476,12 +523,32 @@ void tnc_emulate(void)
     static bool flashPending = false;
     if(flashUpdate) flashPending = true;
 
+    /* The receiver hears nothing during a save. After a new PBBS message the
+       caller is normally still connected, so hold that save until the mailbox
+       link has been down for a few seconds, but not forever. A save asked for
+       by a TXDELAY change does not wait for the mailbox. */
+    static bool msgPending = false;
+    static unsigned int msgWait = 0;
+    static unsigned int bbsQuiet = 0;
+
+    if(Ram[BBS_STATE] >= 2) bbsQuiet = 0;
+    else if(bbsQuiet < BBS_QUIET_CHECKS) bbsQuiet++;
+
+    if(msgUpdate) msgPending = true;
+    if(msgPending)
+    {
+      if(bbsQuiet >= BBS_QUIET_CHECKS || msgWait >= BBS_SAVE_MAX_CHECKS) flashPending = true;
+      else msgWait++;
+    }
+
     bool txIdle = !tp->busy && tp->send_state == SP_IDLE && queue_is_empty(&tp->send_queue)
                   && Ax25_Out_Cnt == 0 && !txundr_count && !(sioa.registers[5] & 2);
 
     if(flashPending && txIdle)
     {
       flashPending = false;
+      msgPending = false; /* a save stores everything, messages included */
+      msgWait = 0;
 
       /* Keep the watchdog running during flash writes, with a longer timeout,
          so a hang still resets the Pico (and drops PTT) instead of freezing */
@@ -562,8 +629,9 @@ void tnc_emulate(void)
             }            
           }
           cycles += Z80Interrupt (&state, siob.registers[2] | 0x0c);   // ax25 char read int
+#ifdef TNCEMUDEBUG
           total += cycles;
-          timer_int += cycles;
+#endif
           sio_int += cycles;
 #if CODEX_RX_DIAGNOSTICS
           // Added by Codex
@@ -591,8 +659,9 @@ void tnc_emulate(void)
             }            
           }
           cycles += Z80Interrupt (&state, siob.registers[2] | 0x0e); // eof int
+#ifdef TNCEMUDEBUG
           total += cycles;
-          timer_int += cycles;
+#endif
           sio_int += cycles;
 #if CODEX_RX_DIAGNOSTICS
           // Added by Codex
@@ -648,8 +717,9 @@ void tnc_emulate(void)
             }
           }
           cycles += Z80Interrupt (&state, siob.registers[2] | 0x0a); // ext stat int
+#ifdef TNCEMUDEBUG
           total += cycles;
-          timer_int += cycles;
+#endif
           sio_int += cycles;
 #if CODEX_RX_DIAGNOSTICS
           // Added by Codex
@@ -678,8 +748,9 @@ void tnc_emulate(void)
               }              
             }
             cycles += Z80Interrupt (&state, siob.registers[2] );
+#ifdef TNCEMUDEBUG
             total += cycles;
-            timer_int += cycles;
+#endif
             sio_int += cycles;
 #if CODEX_RX_DIAGNOSTICS
             // Added by Codex
@@ -723,8 +794,9 @@ void tnc_emulate(void)
           }
           cycles += c;
         }
+#ifdef TNCEMUDEBUG
         total += cycles;
-        timer_int += cycles;
+#endif
         sio_int += cycles;
 #if CODEX_RX_DIAGNOSTICS
         // Added by Codex
@@ -753,8 +825,9 @@ void tnc_emulate(void)
           }
         }
         cycles += Z80Interrupt (&state, siob.registers[2] | 8 );
+#ifdef TNCEMUDEBUG
         total += cycles;
-        timer_int += cycles;
+#endif
         sio_int += cycles;
 #if CODEX_RX_DIAGNOSTICS
     // Added by Codex
